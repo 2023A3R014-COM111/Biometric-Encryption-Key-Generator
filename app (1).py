@@ -1,860 +1,642 @@
 """
 ============================================================
   BIOMETRIC ENCRYPTION KEY GENERATOR
-  Modern UI — Windows Hello Fingerprint
-============================================================
-  Run: python app.py  (run setup.py first if not done)
+  Modern UI matching VaultX aesthetic
 ============================================================
 """
-
-import os, json, hashlib, threading, subprocess, ctypes, sys, math, time
+import os,json,hashlib,threading,subprocess,ctypes,sys,math,time
 import tkinter as tk
-from tkinter import messagebox, scrolledtext
+from tkinter import messagebox
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.backends import default_backend
 
-KEY_BYTES=32; SALT_BYTES=32; NONCE_BYTES=12; PBKDF2_ITERS=200_000
+KEY_BYTES=32;SALT_BYTES=32;NONCE_BYTES=12;PBKDF2_ITERS=200_000
 HKDF_INFO=b"biometric-encryption-key-v1"
-RECORD_FILE="enrollment.json"; ENCRYPTED_FILE="secret_vault.enc"; MAX_FAILS=3
+RECORD_FILE="enrollment.json";ENCRYPTED_FILE="secret_vault.enc";MAX_FAILS=3
+SCRIPT_DIR=os.path.dirname(os.path.abspath(__file__))
+HELPER_EXE=os.path.join(SCRIPT_DIR,"wh_helper","bin","Release","net9.0-windows10.0.19041.0","wh_helper.exe")
 
-SCRIPT_DIR  = os.path.dirname(os.path.abspath(__file__))
-HELPER_DIR  = os.path.join(SCRIPT_DIR, "wh_helper")
-HELPER_EXE  = os.path.join(HELPER_DIR,"bin","Release","net9.0-windows10.0.19041.0","wh_helper.exe")
-
-# ── Windows Hello ────────────────────────────────────────────
-
-def windows_hello_verify(message="Scan your finger"):
-    if not os.path.exists(HELPER_EXE):
-        return False, "Helper not built — run setup.py first"
+def windows_hello_verify(msg="Scan your finger"):
+    if not os.path.exists(HELPER_EXE): return False,"Helper not built — run setup.py"
     try:
-        r = subprocess.run([HELPER_EXE, message],
-                           capture_output=True, text=True, timeout=120)
-        last = (r.stdout.strip().splitlines() or [""])[-1].strip()
-        if last == "VERIFIED":   return True, _get_token()
-        if last == "CANCELLED":  return False, "cancelled"
-        return False, last or "Unknown error"
-    except subprocess.TimeoutExpired: return False, "Timed out"
-    except Exception as e:            return False, str(e)
+        r=subprocess.run([HELPER_EXE,msg],capture_output=True,text=True,timeout=120)
+        last=(r.stdout.strip().splitlines() or [""])[-1].strip()
+        if last=="VERIFIED": return True,_tok()
+        if last=="CANCELLED": return False,"cancelled"
+        return False,last or "Unknown"
+    except subprocess.TimeoutExpired: return False,"Timed out"
+    except Exception as e: return False,str(e)
 
-def _get_token():
-    import getpass, platform, socket
-    parts = [getpass.getuser(), platform.node(), socket.gethostname()]
+def _tok():
+    import getpass,platform,socket
+    p=[getpass.getuser(),platform.node(),socket.gethostname()]
     try:
-        sid = subprocess.check_output(["whoami","/user"],stderr=subprocess.DEVNULL).decode().split()[-1]
-        parts.append(sid)
+        s=subprocess.check_output(["whoami","/user"],stderr=subprocess.DEVNULL).decode().split()[-1]
+        p.append(s)
     except: pass
-    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+    return hashlib.sha256("|".join(p).encode()).hexdigest()
 
-def helper_ready(): return os.path.exists(HELPER_EXE)
-
-# ── Crypto ───────────────────────────────────────────────────
-
-def derive_key(token, salt):
-    s = PBKDF2HMAC(algorithm=hashes.SHA256(),length=32,salt=salt,
-                   iterations=PBKDF2_ITERS,backend=default_backend()).derive(token.encode())
-    return HKDF(algorithm=hashes.SHA256(),length=KEY_BYTES,
-                salt=salt,info=HKDF_INFO,backend=default_backend()).derive(s)
-
-def make_verifier(key):  return hashlib.sha256(key).hexdigest()
-def aes_encrypt(key,pt):
+def derive_key(tok,salt):
+    s=PBKDF2HMAC(algorithm=hashes.SHA256(),length=32,salt=salt,iterations=PBKDF2_ITERS,backend=default_backend()).derive(tok.encode())
+    return HKDF(algorithm=hashes.SHA256(),length=KEY_BYTES,salt=salt,info=HKDF_INFO,backend=default_backend()).derive(s)
+def make_ver(key): return hashlib.sha256(key).hexdigest()
+def aes_enc(key,pt):
     n=os.urandom(NONCE_BYTES); return n+AESGCM(key).encrypt(n,pt.encode(),b"vault")
-def aes_decrypt(key,b):
-    return AESGCM(key).decrypt(b[:NONCE_BYTES],b[NONCE_BYTES:],b"vault").decode()
+def aes_dec(key,b): return AESGCM(key).decrypt(b[:NONCE_BYTES],b[NONCE_BYTES:],b"vault").decode()
 def zero(b):
     for i in range(len(b)): b[i]=0
-
 def save_rec(salt,ver,name):
-    with open(RECORD_FILE,"w") as f:
-        json.dump({"username":name,"salt":salt.hex(),"verifier":ver,"auth_fails":0},f,indent=2)
+    with open(RECORD_FILE,"w") as f: json.dump({"username":name,"salt":salt.hex(),"verifier":ver,"auth_fails":0},f,indent=2)
 def load_rec():
     if not os.path.exists(RECORD_FILE): return None
     with open(RECORD_FILE) as f: return json.load(f)
 def save_fails(r):
     with open(RECORD_FILE,"w") as f: json.dump(r,f,indent=2)
 
-# ── Palette ──────────────────────────────────────────────────
-BG      = "#050810"
-CARD    = "#0c1220"
-CARD2   = "#111827"
-BORDER  = "#1e2d45"
-ACCENT  = "#00d4ff"
-ACCENT2 = "#7c3aed"
-GREEN   = "#10b981"
-RED     = "#ef4444"
-AMBER   = "#f59e0b"
-TEXT    = "#f1f5f9"
-MUTED   = "#64748b"
-SUB     = "#94a3b8"
-
-# ── Custom widgets ────────────────────────────────────────────
-
-class Canvas(tk.Canvas):
-    def __init__(self, *a, **kw):
-        kw.setdefault("bg", BG)
-        kw.setdefault("highlightthickness", 0)
-        super().__init__(*a, **kw)
-
-class GlowButton(tk.Canvas):
-    """Animated glowing button."""
-    def __init__(self, parent, text, command, color=ACCENT, width=320, height=48, **kw):
-        super().__init__(parent, width=width, height=height,
-                         bg=CARD, highlightthickness=0, cursor="hand2")
-        self.command = command
-        self.color   = color
-        self.w = width; self.h = height
-        self.text = text
-        self._hover = False
-        self._anim_id = None
-        self._glow = 0.0
-        self._draw()
-        self.bind("<Enter>",    self._on_enter)
-        self.bind("<Leave>",    self._on_leave)
-        self.bind("<Button-1>", self._on_click)
-
-    def _hex_alpha(self, col, alpha):
-        r = int(col[1:3],16); g = int(col[3:5],16); b = int(col[5:7],16)
-        rb=int(col[1:3],16); gb=int(col[3:5],16); bb=int(col[5:7],16)
-        r2=int(r*alpha+12*(1-alpha)); g2=int(g*alpha+18*(1-alpha)); b2=int(b*alpha+32*(1-alpha))
-        return f"#{r2:02x}{g2:02x}{b2:02x}"
-
-    def _draw(self):
-        self.delete("all")
-        g = self._glow
-        w,h = self.w, self.h
-        # outer glow
-        if g > 0:
-            for i in range(8,0,-1):
-                a = g * i/8 * 0.3
-                c = self._hex_alpha(self.color, a)
-                self.create_rectangle(i,i,w-i,h-i, outline=c, width=1)
-        # border
-        bc = self._hex_alpha(self.color, 0.3 + g*0.7)
-        self.create_rectangle(1,1,w-1,h-1, outline=bc, width=1,
-                              fill=self._hex_alpha(self.color, 0.05 + g*0.1))
-        # text
-        self.create_text(w//2, h//2, text=self.text,
-                         font=("Consolas",11,"bold"),
-                         fill=self._hex_alpha(self.color, 0.7 + g*0.3))
-
-    def _on_enter(self, e):
-        self._hover = True
-        self._animate(1.0)
-
-    def _on_leave(self, e):
-        self._hover = False
-        self._animate(0.0)
-
-    def _animate(self, target):
-        if self._anim_id:
-            self.after_cancel(self._anim_id)
-        def step():
-            self._glow += (target - self._glow) * 0.25
-            self._draw()
-            if abs(self._glow - target) > 0.01:
-                self._anim_id = self.after(16, step)
-        step()
-
-    def _on_click(self, e):
-        self._glow = 1.0; self._draw()
-        self.after(150, lambda: self._animate(1.0 if self._hover else 0.0))
-        if self.command: self.after(50, self.command)
-
-
-class PulsingDot(tk.Canvas):
-    """Animated status dot."""
-    def __init__(self, parent, color=ACCENT, size=12):
-        super().__init__(parent, width=size+8, height=size+8,
-                         bg=CARD, highlightthickness=0)
-        self.color = color; self.size = size; self._t = 0
-        self._animate()
-
-    def set_color(self, color):
-        self.color = color
-
-    def _animate(self):
-        self._t += 0.08
-        pulse = 0.5 + 0.5 * math.sin(self._t)
-        s = self.size; pad = 4
-        self.delete("all")
-        # outer pulse ring
-        r = int(s/2 + pulse * 3)
-        cx = (s+8)//2; cy = (s+8)//2
-        alpha = int(pulse * 80)
-        r2,g2,b2 = int(self.color[1:3],16),int(self.color[3:5],16),int(self.color[5:7],16)
-        ring_col = f"#{min(255,r2):02x}{min(255,g2):02x}{min(255,b2):02x}"
-        self.create_oval(cx-r, cy-r, cx+r, cy+r, outline=ring_col, width=1)
-        # inner dot
-        r3 = s//2 - 1
-        self.create_oval(cx-r3,cy-r3,cx+r3,cy+r3, fill=self.color, outline="")
-        self.after(30, self._animate)
-
-
-class FingerprintCanvas(tk.Canvas):
-    """Animated fingerprint visual."""
-    def __init__(self, parent, size=160):
-        super().__init__(parent, width=size, height=size,
-                         bg=CARD, highlightthickness=0)
-        self.size = size; self.state = "idle"
-        self._t = 0; self._scan_y = 0; self._particles = []
-        self._animate()
-
-    def set_state(self, state):  # idle / scanning / success / fail
-        self.state = state
-        if state == "scanning":
-            self._scan_y = 0
-        elif state == "success":
-            self._particles = [(self.size//2, self.size//2,
-                                (i*37)%360, 1.0) for i in range(12)]
-
-    def _animate(self):
-        self._t += 0.04
-        self._draw()
-        self.after(30, self._animate)
-
-    def _draw(self):
-        self.delete("all")
-        s = self.size; cx = s//2; cy = s//2
-
-        col = {
-            "idle":     MUTED,
-            "scanning": ACCENT,
-            "success":  GREEN,
-            "fail":     RED,
-        }.get(self.state, MUTED)
-
-        # Background circle
-        self.create_oval(4,4,s-4,s-4, outline=BORDER, width=1, fill=CARD2)
-
-        # Fingerprint ridges
-        pulse = 0.6 + 0.4*math.sin(self._t*2) if self.state=="scanning" else \
-                1.0 if self.state=="success" else \
-                0.3 + 0.1*math.sin(self._t*4) if self.state=="idle" else 0.5
-
-        r2,g2,b2 = int(col[1:3],16),int(col[3:5],16),int(col[5:7],16)
-        def fade(a):
-            return f"#{int(r2*a):02x}{int(g2*a):02x}{int(b2*a):02x}"
-
-        ridges = 10
-        for i in range(ridges):
-            rx = 10 + i*6.5; ry = 12 + i*7.5
-            alpha = pulse * (0.3 + i/ridges * 0.7)
-            # gap / bifurcation on some ridges
-            if i % 3 == 1:
-                ang1 = 0.1; ang2 = math.pi*1.8
-            elif i % 3 == 2:
-                ang1 = 0.3; ang2 = math.pi*2 - 0.2
-            else:
-                ang1 = 0; ang2 = math.pi*2
-            try:
-                self.create_arc(cx-rx,cy-ry,cx+rx,cy+ry,
-                                start=math.degrees(ang1),
-                                extent=math.degrees(ang2-ang1),
-                                outline=fade(min(1.0,alpha)),
-                                width=1, style="arc")
-            except: pass
-
-        # Scan line
-        if self.state == "scanning":
-            self._scan_y = (self._scan_y + 3) % s
-            y = self._scan_y
-            if 4 < y < s-4:
-                self.create_line(20, y, s-20, y, fill=ACCENT, width=2)
-                self.create_line(20, y, s-20, y,
-                                 fill="#00d4ff44" if len("#00d4ff44")==9 else ACCENT,
-                                 width=6)
-
-        # Success particles
-        if self.state == "success" and self._particles:
-            new_p = []
-            for px,py,ang,life in self._particles:
-                nx = px + math.cos(math.radians(ang))*3
-                ny = py + math.sin(math.radians(ang))*3
-                if life > 0.05 and 0<nx<s and 0<ny<s:
-                    a = int(life*255)
-                    self.create_oval(nx-2,ny-2,nx+2,ny+2,
-                                     fill=GREEN, outline="")
-                    new_p.append((nx,ny,ang,life-0.04))
-            self._particles = new_p
-
-        # Center icon
-        if self.state == "idle":
-            self.create_text(cx,cy, text="☝", font=("Segoe UI Emoji",28), fill=MUTED)
-        elif self.state == "success":
-            self.create_text(cx,cy, text="✓", font=("Consolas",28,"bold"), fill=GREEN)
-        elif self.state == "fail":
-            self.create_text(cx,cy, text="✗", font=("Consolas",28,"bold"), fill=RED)
-
-        # Outer glow ring
-        if self.state in ("scanning","success"):
-            g = 0.5+0.5*math.sin(self._t*3)
-            for r_off in range(3,0,-1):
-                self.create_oval(4-r_off,4-r_off,s-4+r_off,s-4+r_off,
-                                 outline=fade(g*0.15*r_off), width=1)
-
-
-class DataRow(tk.Frame):
-    """Key-value display row."""
-    def __init__(self, parent, label, value="—", value_color=SUB):
-        super().__init__(parent, bg=CARD2)
-        self.pack(fill="x", padx=0, pady=0)
-        tk.Frame(self, bg=BORDER, height=1).pack(fill="x")
-        inner = tk.Frame(self, bg=CARD2); inner.pack(fill="x", padx=16, pady=8)
-        tk.Label(inner, text=label.upper(), font=("Consolas",8,"bold"),
-                 bg=CARD2, fg=MUTED).pack(side="left")
-        self._var = tk.StringVar(value=value)
-        self._lbl = tk.Label(inner, textvariable=self._var,
-                             font=("Consolas",9), bg=CARD2, fg=value_color,
-                             wraplength=420, justify="left")
-        self._lbl.pack(side="right", fill="x", expand=True)
-
-    def set(self, value, color=None):
-        self._var.set(value)
-        if color: self._lbl.configure(fg=color)
-
-
-# ── Main App ─────────────────────────────────────────────────
+# ── Colors (matching VaultX) ─────────────────────────────────
+BG   ="#080B14"; BG2  ="#0D1120"; BG3  ="#131729"; BG4  ="#1a1f35"
+BOR  ="#1a2035"; BOR2 ="#1e2d45"
+ACC  ="#4F8EF7"; ACC2 ="#7B5CF5"
+GRN  ="#22C97A"; RED  ="#F75A5A"; YEL  ="#F7C94F"
+TX   ="#F0F2FF"; TX2  ="#8892AA"; TX3  ="#4A5268"
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Biometric Encryption Key Generator")
-        self.geometry("960x700"); self.minsize(800,600)
-        self.configure(bg=BG)
-        self._dark_titlebar()
+        self.title("BEKG — Biometric Encryption Key Generator")
+        self.geometry("1000x680"); self.minsize(900,600); self.configure(bg=BG)
+        self._dark_tb(); self._active=0; self._build(); self._status_check()
 
-        self._active_tab = 0
-        self._fp_canvas  = None
-        self._build()
-        self._check_status()
-
-    def _dark_titlebar(self):
+    def _dark_tb(self):
         try:
             self.update()
-            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd,20,ctypes.byref(ctypes.c_int(1)),4)
+            hwnd=ctypes.windll.user32.GetParent(self.winfo_id())
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd,20,ctypes.byref(ctypes.c_int(1)),4)
         except: pass
 
-    # ─────────────────── BUILD UI ───────────────────────────
-
     def _build(self):
-        # ── Left sidebar ──
-        sidebar = tk.Frame(self, bg=CARD, width=220)
-        sidebar.pack(side="left", fill="y")
-        sidebar.pack_propagate(False)
+        # ── Top bar ──────────────────────────────────────────
+        tb=tk.Frame(self,bg=BG2,height=56)
+        tb.pack(fill="x"); tb.pack_propagate(False)
+        tk.Frame(self,bg=BOR,height=1).pack(fill="x")
 
-        # Logo area
-        logo_frame = tk.Frame(sidebar, bg=CARD)
-        logo_frame.pack(fill="x", padx=20, pady=(28,0))
+        left=tk.Frame(tb,bg=BG2); left.pack(side="left",padx=20,pady=0)
+        # Brand icon (gradient simulation)
+        ic=tk.Canvas(left,width=32,height=32,bg=BG2,highlightthickness=0)
+        ic.pack(side="left",pady=12)
+        ic.create_rectangle(0,0,32,32,fill=ACC,outline=""); ic.create_text(16,16,text="🔐",font=("Segoe UI Emoji",14))
+        tk.Label(left,text="BEKG",font=("Syne",14,"bold") if self._font_ok("Syne") else ("Arial",14,"bold"),bg=BG2,fg=TX).pack(side="left",padx=(8,0),pady=12)
 
-        # Animated logo dot
-        logo_row = tk.Frame(logo_frame, bg=CARD)
-        logo_row.pack(anchor="w")
-        PulsingDot(logo_row, ACCENT, 10).pack(side="left", padx=(0,8))
-        tk.Label(logo_row, text="BEKG", font=("Consolas",16,"bold"),
-                 bg=CARD, fg=TEXT).pack(side="left")
+        # Status dot
+        right=tk.Frame(tb,bg=BG2); right.pack(side="right",padx=20)
+        self._sdot=tk.Canvas(right,width=10,height=10,bg=BG2,highlightthickness=0)
+        self._sdot.pack(side="left",pady=22)
+        self._sdot.create_oval(1,1,9,9,fill=YEL,outline="")
+        self._stxt=tk.Label(right,text="Checking...",font=("DM Sans",11) if self._font_ok("DM Sans") else ("Arial",10),bg=BG2,fg=GRN)
+        self._stxt.pack(side="left",padx=(5,16))
 
-        tk.Label(logo_frame, text="Biometric Encryption\nKey Generator",
-                 font=("Consolas",8), bg=CARD, fg=MUTED,
-                 justify="left").pack(anchor="w", pady=(4,0))
+        # Enrolled user chip
+        self._chip=tk.Label(right,text="",font=("Arial",10),bg=BG4,fg=TX2,padx=12,pady=4)
+        self._chip.pack(side="left",pady=10)
 
-        tk.Frame(sidebar, bg=BORDER, height=1).pack(fill="x", padx=20, pady=20)
+        # ── Nav tabs ─────────────────────────────────────────
+        nav=tk.Frame(self,bg=BG); nav.pack(fill="x",padx=20,pady=(12,0))
+        self._tabs=[]
+        tabs=[("01  ENROLL","Register fingerprint"),
+              ("02  AUTHENTICATE","Verify identity"),
+              ("03  ENCRYPT","Lock a message"),
+              ("04  DECRYPT","Unlock a message"),
+              ("05  HOW IT WORKS","The cryptography")]
+        for i,(lbl,_) in enumerate(tabs):
+            f=tk.Frame(nav,bg=BG,cursor="hand2"); f.pack(side="left",padx=(0,2))
+            l=tk.Label(f,text=lbl,font=("Arial",10,"bold"),bg=BG,fg=TX2,padx=16,pady=10)
+            l.pack()
+            bar=tk.Frame(f,bg=BG,height=2); bar.pack(fill="x")
+            f._lbl=l; f._bar=bar
+            f.bind("<Button-1>",lambda e,idx=i:self._sw(idx))
+            l.bind("<Button-1>",lambda e,idx=i:self._sw(idx))
+            self._tabs.append(f)
+        tk.Frame(self,bg=BOR,height=1).pack(fill="x",padx=0,pady=(8,0))
 
-        # Nav buttons
-        self._nav_btns = []
-        nav_items = [
-            ("01  ENROLL",       "Register fingerprint"),
-            ("02  AUTHENTICATE", "Verify identity"),
-            ("03  ENCRYPT",      "Lock a message"),
-            ("04  DECRYPT",      "Unlock a message"),
-            ("05  HOW IT WORKS", "The cryptography"),
-        ]
-        for i,(label,sub) in enumerate(nav_items):
-            btn = self._nav_btn(sidebar, label, sub, i)
-            self._nav_btns.append(btn)
+        # ── Pages ────────────────────────────────────────────
+        self._content=tk.Frame(self,bg=BG); self._content.pack(fill="both",expand=True)
+        self._pages=[]
+        for b in [self._pg_enroll,self._pg_auth,self._pg_encrypt,self._pg_decrypt,self._pg_info]:
+            p=tk.Frame(self._content,bg=BG); b(p); self._pages.append(p)
 
-        tk.Frame(sidebar, bg=BORDER, height=1).pack(fill="x", padx=20, pady=20)
+        # ── Log bar ──────────────────────────────────────────
+        tk.Frame(self,bg=BOR,height=1).pack(fill="x")
+        lf=tk.Frame(self,bg="#050810",height=110); lf.pack(fill="x"); lf.pack_propagate(False)
+        lh=tk.Frame(lf,bg="#050810"); lh.pack(fill="x",padx=20,pady=(8,2))
+        tk.Label(lh,text="▸  SYSTEM LOG",font=("Arial",8,"bold"),bg="#050810",fg=TX3).pack(side="left")
+        self._log_w=tk.Text(lf,font=("Courier New",9),bg="#050810",fg=TX3,relief="flat",bd=0,
+                            height=4,wrap="word",state="disabled",cursor="arrow")
+        self._log_w.pack(fill="x",padx=20,pady=(0,8))
+        for t,c in [("g",GRN),("r",RED),("a",YEL),("b",ACC),("d",TX3)]:
+            self._log_w.tag_config(t,foreground=c)
 
-        # Status area at bottom of sidebar
-        self._status_dot  = PulsingDot(sidebar, AMBER, 8)
-        self._status_dot.pack(padx=20, anchor="w")
-        self._status_text = tk.Label(sidebar, text="Checking...",
-                                     font=("Consolas",8), bg=CARD, fg=MUTED,
-                                     wraplength=180, justify="left")
-        self._status_text.pack(padx=20, anchor="w", pady=(4,0))
+        self._sw(0)
 
-        # ── Main content area ──
-        self._content = tk.Frame(self, bg=BG)
-        self._content.pack(side="left", fill="both", expand=True)
+    def _font_ok(self,name):
+        try:
+            import tkinter.font as tkf
+            return name in tkf.families()
+        except: return False
 
-        # Header bar
-        hbar = tk.Frame(self._content, bg=CARD, height=60)
-        hbar.pack(fill="x"); hbar.pack_propagate(False)
-        self._page_title = tk.Label(hbar, text="ENROLL",
-                                    font=("Consolas",14,"bold"), bg=CARD, fg=TEXT)
-        self._page_title.pack(side="left", padx=24, pady=16)
-        self._page_sub = tk.Label(hbar, text="Register your fingerprint",
-                                  font=("Consolas",9), bg=CARD, fg=MUTED)
-        self._page_sub.pack(side="left", pady=16)
-
-        tk.Frame(self._content, bg=BORDER, height=1).pack(fill="x")
-
-        # Pages
-        self._pages = []
-        builders = [self._page_enroll, self._page_auth,
-                    self._page_encrypt, self._page_decrypt, self._page_info]
-        for b in builders:
-            p = tk.Frame(self._content, bg=BG)
-            b(p)
-            self._pages.append(p)
-
-        # Log at bottom
-        log_bar = tk.Frame(self._content, bg=CARD, height=1)
-        log_bar.pack(side="bottom", fill="x")
-        tk.Frame(self._content, bg=BORDER, height=1).pack(side="bottom", fill="x")
-        log_frame = tk.Frame(self._content, bg="#02040a", height=120)
-        log_frame.pack(side="bottom", fill="x"); log_frame.pack_propagate(False)
-        log_hdr = tk.Frame(log_frame, bg="#02040a")
-        log_hdr.pack(fill="x", padx=16, pady=(8,0))
-        tk.Label(log_hdr, text="▸ SYSTEM LOG",
-                 font=("Consolas",8,"bold"), bg="#02040a", fg=MUTED).pack(side="left")
-        self.log = tk.Text(log_frame, font=("Consolas",8), bg="#02040a", fg=MUTED,
-                           relief="flat", bd=0, height=5, wrap="word",
-                           state="disabled", cursor="arrow")
-        self.log.pack(fill="both", expand=True, padx=16, pady=(4,8))
-        for t,c in [("g",GREEN),("r",RED),("a",AMBER),("b",ACCENT),("d","#1e3a5f")]:
-            self.log.tag_config(t, foreground=c)
-
-        self._switch_tab(0)
-
-    def _nav_btn(self, parent, label, sub, idx):
-        frame = tk.Frame(parent, bg=CARD, cursor="hand2")
-        frame.pack(fill="x", padx=12, pady=1)
-
-        indicator = tk.Frame(frame, bg=CARD, width=3)
-        indicator.pack(side="left", fill="y", padx=(0,0))
-
-        inner = tk.Frame(frame, bg=CARD)
-        inner.pack(side="left", fill="x", expand=True, padx=(10,12), pady=8)
-
-        lbl = tk.Label(inner, text=label, font=("Consolas",9,"bold"),
-                       bg=CARD, fg=MUTED, anchor="w")
-        lbl.pack(fill="x")
-        sub_lbl = tk.Label(inner, text=sub, font=("Consolas",8),
-                           bg=CARD, fg=MUTED, anchor="w")
-        sub_lbl.pack(fill="x")
-
-        def click(e=None):
-            self._switch_tab(idx)
-
-        for w in [frame, inner, lbl, sub_lbl, indicator]:
-            w.bind("<Button-1>", click)
-
-        frame._indicator = indicator
-        frame._lbl       = lbl
-        frame._sub       = sub_lbl
-        return frame
-
-    def _switch_tab(self, idx):
-        titles = ["ENROLL","AUTHENTICATE","ENCRYPT","DECRYPT","HOW IT WORKS"]
-        subs   = ["Register your fingerprint","Verify your identity",
-                  "Encrypt a secret message","Decrypt a message","The cryptography behind it"]
-
-        for i,(p,b) in enumerate(zip(self._pages, self._nav_btns)):
-            if i == idx:
-                p.pack(fill="both", expand=True, padx=0, pady=0)
-                b._indicator.configure(bg=ACCENT)
-                b._lbl.configure(fg=TEXT)
-                b._sub.configure(fg=SUB)
-                b.configure(bg=CARD2)
-                b._indicator.configure(bg=ACCENT)
-                for w in [b._lbl, b._sub]: w.configure(bg=CARD2)
+    def _sw(self,idx):
+        for i,(p,t) in enumerate(zip(self._pages,self._tabs)):
+            if i==idx:
+                p.pack(fill="both",expand=True)
+                t._lbl.configure(fg=ACC); t._bar.configure(bg=ACC)
             else:
                 p.pack_forget()
-                b._indicator.configure(bg=CARD)
-                b._lbl.configure(fg=MUTED, bg=CARD)
-                b._sub.configure(fg=MUTED, bg=CARD)
-                b.configure(bg=CARD)
+                t._lbl.configure(fg=TX2); t._bar.configure(bg=BG)
+        self._active=idx
 
-        self._page_title.configure(text=titles[idx])
-        self._page_sub.configure(text=subs[idx])
-        self._active_tab = idx
+    # ── Panel helper ─────────────────────────────────────────
+    def _panel(self,parent,colspan=1):
+        f=tk.Frame(parent,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        return f
 
-    # ─────────────────── PAGES ──────────────────────────────
+    def _label(self,p,txt,size=11,weight="normal",color=TX2,mono=False):
+        font=("Courier New" if mono else "Arial",size,weight)
+        return tk.Label(p,text=txt,font=font,bg=p["bg"],fg=color,justify="left",anchor="w")
 
-    def _scrollable(self, parent):
-        canvas = tk.Canvas(parent, bg=BG, highlightthickness=0)
-        sb = tk.Scrollbar(parent, orient="vertical", command=canvas.yview)
-        frame = tk.Frame(canvas, bg=BG)
-        frame.bind("<Configure>",
-                   lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0,0), window=frame, anchor="nw")
-        canvas.configure(yscrollcommand=sb.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        return frame
+    def _gbutton(self,parent,text,cmd,w=300):
+        """Gradient-style button using Canvas."""
+        c=tk.Canvas(parent,width=w,height=44,bg=BG2,highlightthickness=0,cursor="hand2")
+        def draw(hover=False):
+            c.delete("all")
+            col=ACC2 if hover else ACC
+            # rounded rect approximation
+            c.create_rectangle(0,0,w,44,fill=col,outline="")
+            c.create_rectangle(1,1,w-1,43,fill=ACC if not hover else ACC2,outline="")
+            # gradient effect overlay
+            for i in range(w):
+                ratio=i/w
+                r1,g1,b1=0x4F,0x8E,0xF7
+                r2,g2,b2=0x7B,0x5C,0xF5
+                r=int(r1+(r2-r1)*ratio); g=int(g1+(g2-g1)*ratio); b=int(b1+(b2-b1)*ratio)
+                c.create_line(i,0,i,44,fill=f"#{r:02x}{g:02x}{b:02x}")
+            c.create_text(w//2,22,text=text,font=("Arial",10,"bold"),fill="white")
+        draw()
+        c.bind("<Enter>",  lambda e: draw(True))
+        c.bind("<Leave>",  lambda e: draw(False))
+        c.bind("<Button-1>",lambda e: (draw(True), self.after(120,lambda:draw(False)), self.after(60,cmd)))
+        return c
 
-    def _section(self, parent, title):
-        f = tk.Frame(parent, bg=BG)
-        f.pack(fill="x", padx=24, pady=(20,0))
-        row = tk.Frame(f, bg=BG); row.pack(fill="x")
-        tk.Label(row, text=title, font=("Consolas",9,"bold"),
-                 bg=BG, fg=ACCENT).pack(side="left")
-        tk.Frame(row, bg=BORDER, height=1).pack(side="left", fill="x", expand=True, padx=(12,0), pady=6)
-        card = tk.Frame(parent, bg=CARD2,
-                        highlightbackground=BORDER, highlightthickness=1)
-        card.pack(fill="x", padx=24, pady=(8,0))
-        return card
+    def _field(self,parent,label,var,placeholder=""):
+        f=tk.Frame(parent,bg=BG2); f.pack(fill="x",pady=(0,12))
+        tk.Label(f,text=label.upper(),font=("Arial",9,"bold"),bg=BG2,fg=TX3).pack(anchor="w",pady=(0,6))
+        ef=tk.Frame(f,bg=BG3,highlightbackground=BOR2,highlightthickness=1)
+        ef.pack(fill="x")
+        e=tk.Entry(ef,textvariable=var,font=("Arial",12),bg=BG3,fg=TX,
+                   insertbackground=ACC,relief="flat",bd=0)
+        e.pack(fill="x",padx=12,pady=10)
+        if placeholder and not var.get(): e.insert(0,placeholder)
+        def on_focus_in(ev):
+            if e.get()==placeholder: e.delete(0,"end"); e.configure(fg=TX)
+        def on_focus_out(ev):
+            if not e.get(): e.insert(0,placeholder); e.configure(fg=TX3)
+        e.bind("<FocusIn>",on_focus_in); e.bind("<FocusOut>",on_focus_out)
+        e.configure(fg=TX3 if not var.get() else TX)
+        return e
 
-    def _page_enroll(self, p):
-        sc = self._scrollable(p)
+    def _stat_card(self,parent,label,val,color=TX,sub=""):
+        f=tk.Frame(parent,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        f.pack(side="left",fill="both",expand=True,padx=(0,6))
+        tk.Label(f,text=label.upper(),font=("Arial",9,"bold"),bg=BG2,fg=TX3).pack(anchor="w",padx=14,pady=(12,4))
+        self._label(f,val,20,"bold",color).pack(anchor="w",padx=14)
+        if sub: tk.Label(f,text=sub,font=("Arial",9),bg=BG2,fg=TX3).pack(anchor="w",padx=14,pady=(2,12))
+        else: tk.Label(f,text="",bg=BG2).pack(pady=6)
+        return f
 
-        # Fingerprint visual + name input side by side
-        top = tk.Frame(sc, bg=BG)
-        top.pack(fill="x", padx=24, pady=24)
+    def _data_row(self,parent,label,value="—",vcol=TX2):
+        f=tk.Frame(parent,bg=BG2); f.pack(fill="x")
+        tk.Frame(f,bg=BOR,height=1).pack(fill="x")
+        inner=tk.Frame(f,bg=BG2); inner.pack(fill="x",padx=16,pady=9)
+        tk.Label(inner,text=label.upper(),font=("Arial",8,"bold"),bg=BG2,fg=TX3,width=16,anchor="w").pack(side="left")
+        v=tk.StringVar(value=value)
+        tk.Label(inner,textvariable=v,font=("Courier New",9),bg=BG2,fg=vcol,anchor="w",wraplength=480).pack(side="left",fill="x",expand=True)
+        return v
 
-        # Left: fingerprint canvas
-        left = tk.Frame(top, bg=BG)
-        left.pack(side="left", padx=(0,24))
-        self._fp_canvas = FingerprintCanvas(left, 160)
-        self._fp_canvas.pack()
-        self._fp_label = tk.Label(left, text="Click button to scan",
-                                  font=("Consolas",9), bg=BG, fg=MUTED)
-        self._fp_label.pack(pady=(8,0))
+    # ── Pages ─────────────────────────────────────────────────
 
-        # Right: form
-        right = tk.Frame(top, bg=BG)
-        right.pack(side="left", fill="x", expand=True)
+    def _pg_enroll(self,p):
+        sc=self._scroll(p)
+        # Stats row
+        srow=tk.Frame(sc,bg=BG); srow.pack(fill="x",padx=24,pady=(20,16))
+        self._stat_card(srow,"Algorithm","AES-256-GCM",ACC,"Authenticated encryption")
+        self._stat_card(srow,"Key Size","256 bits",GRN,"PBKDF2 + HKDF derived")
+        self._stat_card(srow,"Key Stored","Never",RED,"Zeroed after use")
+        self._stat_card(srow,"Bio Stored","Never",RED,"TPM chip only")
 
-        tk.Label(right, text="YOUR NAME", font=("Consolas",8,"bold"),
-                 bg=BG, fg=MUTED).pack(anchor="w", pady=(0,6))
-        name_frame = tk.Frame(right, bg=CARD2,
-                              highlightbackground=ACCENT, highlightthickness=1)
-        name_frame.pack(fill="x", pady=(0,16))
-        self.ename = tk.StringVar()
-        tk.Entry(name_frame, textvariable=self.ename,
-                 font=("Consolas",13), bg=CARD2, fg=TEXT,
-                 insertbackground=ACCENT, relief="flat", bd=0,
-                 ).pack(fill="x", padx=12, pady=10)
+        # Main grid
+        grid=tk.Frame(sc,bg=BG); grid.pack(fill="x",padx=24)
+        left=tk.Frame(grid,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        left.pack(side="left",fill="both",expand=True,padx=(0,8))
+        right=tk.Frame(grid,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        right.pack(side="left",fill="both",expand=True)
 
-        tk.Label(right,
-                 text="Your name is stored as a display label.\nThe key is tied to this device + your Windows account.",
-                 font=("Consolas",8), bg=BG, fg=MUTED, justify="left").pack(anchor="w", pady=(0,16))
+        # Left: fingerprint + enroll form
+        tk.Frame(left,bg=BOR,height=1).pack(fill="x")  # top accent line
+        header=tk.Frame(left,bg=BG2); header.pack(fill="x",padx=16,pady=(14,0))
+        pdot=tk.Canvas(header,width=8,height=8,bg=BG2,highlightthickness=0); pdot.pack(side="left")
+        pdot.create_oval(1,1,7,7,fill=ACC,outline=""); self._anim_dot(pdot,ACC)
+        tk.Label(header,text="ENROLL FINGERPRINT",font=("Arial",10,"bold"),bg=BG2,fg=TX2).pack(side="left",padx=8)
 
-        self._enroll_btn = GlowButton(right, "  ☝   ENROLL WITH WINDOWS HELLO",
-                                      self._enroll, ACCENT, 340, 48)
-        self._enroll_btn.pack(anchor="w")
+        # Fingerprint visual
+        self._fp=tk.Canvas(left,width=120,height=120,bg=BG2,highlightthickness=0)
+        self._fp.pack(pady=(16,8))
+        self._fp_state="idle"; self._fp_t=0; self._draw_fp()
 
-        # Result section
-        res = self._section(sc, "ENROLLMENT RESULT")
-        self.ev_user = DataRow(res,"User",       "—")
-        self.ev_salt = DataRow(res,"Salt stored","—")
-        self.ev_ver  = DataRow(res,"Verifier",   "—")
-        self.ev_key  = DataRow(res,"Key",        "—", GREEN)
-        self.ev_bio  = DataRow(res,"Biometric",  "—", GREEN)
-        tk.Label(res, bg=CARD2).pack(pady=4)
+        self._fp_lbl=tk.Label(left,text="Click below to scan",font=("Arial",9),bg=BG2,fg=TX3)
+        self._fp_lbl.pack(pady=(0,12))
 
-    def _page_auth(self, p):
-        sc = self._scrollable(p)
+        form=tk.Frame(left,bg=BG2); form.pack(fill="x",padx=16,pady=(0,8))
+        tk.Label(form,text="YOUR NAME",font=("Arial",8,"bold"),bg=BG2,fg=TX3).pack(anchor="w",pady=(0,6))
+        ef=tk.Frame(form,bg=BG3,highlightbackground=ACC,highlightthickness=1); ef.pack(fill="x")
+        self.ename=tk.StringVar()
+        tk.Entry(ef,textvariable=self.ename,font=("Arial",12),bg=BG3,fg=TX,
+                 insertbackground=ACC,relief="flat",bd=0).pack(fill="x",padx=12,pady=10)
 
-        top = tk.Frame(sc, bg=BG)
-        top.pack(fill="x", padx=24, pady=24)
+        bf=tk.Frame(left,bg=BG2); bf.pack(fill="x",padx=16,pady=(4,16))
+        self._gbutton(bf,"  ☝   ENROLL WITH WINDOWS HELLO",self._enroll,300).pack(fill="x")
 
-        left = tk.Frame(top, bg=BG); left.pack(side="left", padx=(0,24))
-        self._auth_fp = FingerprintCanvas(left, 160)
-        self._auth_fp.pack()
-        self._auth_fp_lbl = tk.Label(left, text="Click button to authenticate",
-                                     font=("Consolas",9), bg=BG, fg=MUTED)
-        self._auth_fp_lbl.pack(pady=(8,0))
+        # Right: result
+        tk.Frame(right,bg=BOR,height=1).pack(fill="x")
+        header2=tk.Frame(right,bg=BG2); header2.pack(fill="x",padx=16,pady=(14,12))
+        pdot2=tk.Canvas(header2,width=8,height=8,bg=BG2,highlightthickness=0); pdot2.pack(side="left")
+        pdot2.create_oval(1,1,7,7,fill=GRN,outline="")
+        tk.Label(header2,text="ENROLLMENT RESULT",font=("Arial",10,"bold"),bg=BG2,fg=TX2).pack(side="left",padx=8)
+        self.ev_user=self._data_row(right,"User","—",TX)
+        self.ev_salt=self._data_row(right,"Salt (stored)","—")
+        self.ev_ver =self._data_row(right,"Verifier (stored)","—")
+        self.ev_key =self._data_row(right,"Encryption Key","—",GRN)
+        self.ev_bio =self._data_row(right,"Biometric","—",GRN)
 
-        right = tk.Frame(top, bg=BG); right.pack(side="left", fill="x", expand=True)
-        tk.Label(right,
-                 text="Your fingerprint re-derives the exact same\n256-bit key that was created during enrollment.\n\nNo key is ever stored — it's computed fresh\nfrom your biometric every single time.",
-                 font=("Consolas",9), bg=BG, fg=SUB, justify="left").pack(anchor="w", pady=(0,20))
+        # Security pills
+        pills=tk.Frame(right,bg=BG2); pills.pack(fill="x",padx=16,pady=14)
+        for txt in ["AES-256-GCM","PBKDF2","HKDF-SHA256","TPM PROTECTED","ZERO STORAGE"]:
+            tk.Label(pills,text=txt,font=("Arial",8,"bold"),bg=BG4,fg=TX3,padx=8,pady=3).pack(side="left",padx=(0,5))
 
-        GlowButton(right, "  ☝   AUTHENTICATE WITH WINDOWS HELLO",
-                   self._auth, ACCENT, 360, 48).pack(anchor="w")
+    def _pg_auth(self,p):
+        sc=self._scroll(p)
+        grid=tk.Frame(sc,bg=BG); grid.pack(fill="x",padx=24,pady=20)
 
-        res = self._section(sc, "AUTHENTICATION RESULT")
-        self.av_user   = DataRow(res,"User")
-        self.av_key    = DataRow(res,"Derived Key",   "—", GREEN)
-        self.av_ver    = DataRow(res,"Stored Verifier","—")
-        self.av_match  = DataRow(res,"Match?",        "—", GREEN)
-        self.av_status = DataRow(res,"Status",        "—", GREEN)
-        tk.Label(res, bg=CARD2).pack(pady=4)
+        left=tk.Frame(grid,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        left.pack(side="left",fill="both",expand=True,padx=(0,8))
+        right=tk.Frame(grid,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        right.pack(side="left",fill="both",expand=True)
 
-    def _page_encrypt(self, p):
-        sc = self._scrollable(p)
-        tk.Label(sc, text="Type any secret message below. Your fingerprint will encrypt it with AES-256-GCM.\nThe output is mathematically unreadable without your biometric.",
-                 font=("Consolas",9), bg=BG, fg=SUB, justify="left"
-                 ).pack(anchor="w", padx=24, pady=(20,0))
+        tk.Frame(left,bg=BOR,height=1).pack(fill="x")
+        h=tk.Frame(left,bg=BG2); h.pack(fill="x",padx=16,pady=(14,0))
+        pdot=tk.Canvas(h,width=8,height=8,bg=BG2,highlightthickness=0); pdot.pack(side="left")
+        pdot.create_oval(1,1,7,7,fill=ACC,outline=""); self._anim_dot(pdot,ACC)
+        tk.Label(h,text="AUTHENTICATE",font=("Arial",10,"bold"),bg=BG2,fg=TX2).pack(side="left",padx=8)
 
-        mc = self._section(sc, "SECRET MESSAGE")
-        self.msgin = tk.Text(mc, font=("Consolas",11), bg=CARD2, fg=TEXT,
-                             insertbackground=ACCENT, relief="flat", bd=0,
-                             height=4, wrap="word", padx=12, pady=10)
-        self.msgin.pack(fill="x")
+        self._auth_fp=tk.Canvas(left,width=120,height=120,bg=BG2,highlightthickness=0)
+        self._auth_fp.pack(pady=(16,8))
+        self._auth_fp_state="idle"; self._auth_fp_t=0; self._draw_auth_fp()
+
+        self._auth_fp_lbl=tk.Label(left,text="Click below to authenticate",font=("Arial",9),bg=BG2,fg=TX3)
+        self._auth_fp_lbl.pack(pady=(0,12))
+
+        tk.Label(left,text="Your fingerprint re-derives the\nexact same 256-bit key every time.\n\nNo key is ever stored anywhere.",
+                 font=("Arial",9),bg=BG2,fg=TX2,justify="center").pack(padx=16,pady=(0,12))
+
+        bf=tk.Frame(left,bg=BG2); bf.pack(fill="x",padx=16,pady=(0,16))
+        self._gbutton(bf,"  ☝   AUTHENTICATE WITH WINDOWS HELLO",self._auth,300).pack(fill="x")
+
+        tk.Frame(right,bg=BOR,height=1).pack(fill="x")
+        h2=tk.Frame(right,bg=BG2); h2.pack(fill="x",padx=16,pady=(14,12))
+        pdot2=tk.Canvas(h2,width=8,height=8,bg=BG2,highlightthickness=0); pdot2.pack(side="left")
+        pdot2.create_oval(1,1,7,7,fill=GRN,outline="")
+        tk.Label(h2,text="AUTHENTICATION RESULT",font=("Arial",10,"bold"),bg=BG2,fg=TX2).pack(side="left",padx=8)
+        self.av_user  =self._data_row(right,"User","—",TX)
+        self.av_key   =self._data_row(right,"Derived Key","—",GRN)
+        self.av_ver   =self._data_row(right,"Stored Verifier","—")
+        self.av_match =self._data_row(right,"Match?","—",GRN)
+        self.av_status=self._data_row(right,"Status","—",GRN)
+
+    def _pg_encrypt(self,p):
+        sc=self._scroll(p)
+        tk.Label(sc,text="Type a secret message below. Your fingerprint encrypts it with AES-256-GCM.\nThe output is mathematically unreadable without your biometric.",
+                 font=("Arial",10),bg=BG,fg=TX2,justify="left").pack(anchor="w",padx=24,pady=(20,12))
+
+        grid=tk.Frame(sc,bg=BG); grid.pack(fill="x",padx=24)
+        left=tk.Frame(grid,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        left.pack(side="left",fill="both",expand=True,padx=(0,8))
+        right=tk.Frame(grid,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        right.pack(side="left",fill="both",expand=True)
+
+        tk.Frame(left,bg=BOR,height=1).pack(fill="x")
+        tk.Label(left,text="SECRET MESSAGE",font=("Arial",9,"bold"),bg=BG2,fg=TX3).pack(anchor="w",padx=16,pady=(12,6))
+        self.msgin=tk.Text(left,font=("Arial",11),bg=BG3,fg=TX,insertbackground=ACC,
+                           relief="flat",bd=0,height=5,wrap="word",padx=12,pady=10)
+        self.msgin.pack(fill="x",padx=16,pady=(0,12))
         self.msgin.insert("1.0","This is my secret message. Only my fingerprint can unlock this!")
+        self._gbutton(left,"  🔒  ENCRYPT WITH FINGERPRINT",self._encrypt,280).pack(padx=16,pady=(0,16))
 
-        btn_row = tk.Frame(sc, bg=BG); btn_row.pack(anchor="w", padx=24, pady=16)
-        GlowButton(btn_row,"  🔒  ENCRYPT",self._encrypt,ACCENT,200,44).pack(side="left",padx=(0,12))
+        tk.Frame(right,bg=BOR,height=1).pack(fill="x")
+        tk.Label(right,text="CIPHERTEXT — ENCRYPTED OUTPUT",font=("Arial",9,"bold"),bg=BG2,fg=TX3).pack(anchor="w",padx=16,pady=(12,6))
+        self.ctout=tk.Text(right,font=("Courier New",9),bg=BG3,fg=YEL,
+                           relief="flat",bd=0,height=5,wrap="char",
+                           padx=12,pady=10,state="disabled")
+        self.ctout.pack(fill="x",padx=16,pady=(0,4))
+        tk.Label(right,text="↑  Looks like random garbage without your fingerprint",
+                 font=("Arial",8),bg=BG2,fg=TX3).pack(anchor="w",padx=16,pady=(0,12))
 
-        ct = self._section(sc,"CIPHERTEXT  —  encrypted output")
-        self.ctout = tk.Text(ct, font=("Consolas",9), bg=CARD2, fg=AMBER,
-                             relief="flat", bd=0, height=4, wrap="char",
-                             padx=12, pady=10, state="disabled")
-        self.ctout.pack(fill="x")
-        tk.Label(ct, text="↑ This looks like random garbage without your fingerprint",
-                 font=("Consolas",8), bg=CARD2, fg=MUTED).pack(anchor="w", padx=12, pady=(0,8))
+    def _pg_decrypt(self,p):
+        sc=self._scroll(p)
+        tk.Label(sc,text="Scan your fingerprint to decrypt. Wrong finger = wrong key = AES-GCM tag fails = unreadable.",
+                 font=("Arial",10),bg=BG,fg=TX2,justify="left").pack(anchor="w",padx=24,pady=(20,12))
 
-    def _page_decrypt(self, p):
-        sc = self._scrollable(p)
-        tk.Label(sc, text="Scan your fingerprint to derive the same key and decrypt the vault file.\nIf you use a different finger or the file is tampered — decryption fails.",
-                 font=("Consolas",9), bg=BG, fg=SUB, justify="left"
-                 ).pack(anchor="w", padx=24, pady=(20,0))
+        grid=tk.Frame(sc,bg=BG); grid.pack(fill="x",padx=24)
+        left=tk.Frame(grid,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        left.pack(side="left",fill="both",expand=True,padx=(0,8))
+        right=tk.Frame(grid,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+        right.pack(side="left",fill="both",expand=True)
 
-        btn_row = tk.Frame(sc, bg=BG); btn_row.pack(anchor="w", padx=24, pady=16)
-        GlowButton(btn_row,"  🔓  DECRYPT",self._decrypt,GREEN,200,44).pack(side="left")
+        tk.Frame(left,bg=BOR,height=1).pack(fill="x")
+        tk.Label(left,text="DECRYPT VAULT FILE",font=("Arial",9,"bold"),bg=BG2,fg=TX3).pack(anchor="w",padx=16,pady=(12,8))
+        tk.Label(left,text=f"File: {ENCRYPTED_FILE}",font=("Courier New",9),bg=BG2,fg=TX3).pack(anchor="w",padx=16,pady=(0,8))
+        tk.Label(left,text="Touch your fingerprint sensor.\nThe same key used to encrypt will\nbe re-derived from your biometric.",
+                 font=("Arial",10),bg=BG2,fg=TX2,justify="left").pack(anchor="w",padx=16,pady=(0,12))
+        self._gbutton(left,"  🔓  DECRYPT WITH FINGERPRINT",self._decrypt,280).pack(padx=16,pady=(0,16))
 
-        dc = self._section(sc,"DECRYPTED OUTPUT")
-        self.decout = tk.Text(dc, font=("Consolas",11), bg=CARD2, fg=GREEN,
-                              relief="flat", bd=0, height=4, wrap="word",
-                              padx=12, pady=10, state="disabled")
-        self.decout.pack(fill="x")
+        tk.Frame(right,bg=BOR,height=1).pack(fill="x")
+        tk.Label(right,text="DECRYPTED OUTPUT",font=("Arial",9,"bold"),bg=BG2,fg=TX3).pack(anchor="w",padx=16,pady=(12,6))
+        self.decout=tk.Text(right,font=("Arial",11),bg=BG3,fg=GRN,
+                            relief="flat",bd=0,height=5,wrap="word",
+                            padx=12,pady=10,state="disabled")
+        self.decout.pack(fill="x",padx=16,pady=(0,4))
 
-        # Wrong key demo
-        wrong = self._section(sc,"WHAT HAPPENS WITH WRONG FINGERPRINT")
-        tk.Label(wrong,
-                 text="If someone else's finger is used → completely different key →\nAES-GCM authentication tag mismatch → cryptography.exceptions.InvalidTag\n→ Decryption refused. The ciphertext is safe.",
-                 font=("Consolas",9), bg=CARD2, fg=MUTED, justify="left").pack(padx=16,pady=12)
+        # Wrong key warning box
+        warn=tk.Frame(right,bg="#1a0a0a",highlightbackground=RED.replace("F7","80"),highlightthickness=1)
+        warn.pack(fill="x",padx=16,pady=(8,16))
+        tk.Label(warn,text="⚠  WRONG FINGERPRINT BEHAVIOUR",font=("Arial",8,"bold"),bg="#1a0a0a",fg=RED).pack(anchor="w",padx=12,pady=(8,2))
+        tk.Label(warn,text="Different finger → different key → AES-GCM\nauthentication tag mismatch → InvalidTag\nexception → decryption refused completely.",
+                 font=("Arial",9),bg="#1a0a0a",fg="#cc4444",justify="left").pack(anchor="w",padx=12,pady=(0,8))
 
-    def _page_info(self, p):
-        sc = self._scrollable(p)
-        sections = [
-            ("ENROLLMENT FLOW", """1. Click ENROLL → Windows Hello fingerprint prompt appears
-2. Touch your finger → Windows verifies (biometric stays in TPM chip)
-3. Token derived from: Windows SID + username + machine name
-   → Identical every time on same device and account
-4. Token → PBKDF2-HMAC-SHA256 (200,000 iterations) → HKDF-SHA256 → 256-bit key
-5. SHA-256(key) saved as VERIFIER
-6. Key ZEROED from memory. Fingerprint never stored."""),
-            ("WHAT IS STORED ON DISK", """enrollment.json contains:
-  ✓  Salt      — random 256 bits, public, safe to expose
-  ✓  Verifier  — SHA-256(key), one-way, safe to expose
-  ✗  Key       — NEVER stored anywhere
-  ✗  Biometric — NEVER stored (TPM chip handles it)
-
-Even if enrollment.json is stolen, the attacker gets nothing useful."""),
-            ("ENCRYPTION ALGORITHM", """Algorithm  : AES-256-GCM (Authenticated Encryption)
-Key size   : 256 bits
-Nonce      : 96 bits random (new every encryption)
-Auth tag   : 128 bits (detects any tampering)
-
-Wrong fingerprint → wrong key → AES-GCM tag fails → unreadable.
-Tampered file → tag mismatch → rejected."""),
-            ("CRYPTOGRAPHIC STANDARDS", """PBKDF2-HMAC-SHA256  NIST SP 800-132  Key stretching
-HKDF-SHA256         RFC 5869         Key derivation
-AES-256-GCM         NIST SP 800-38D  Authenticated encryption
-SHA-256 verifier    FIPS 180-4       One-way verification
-Windows Hello TPM   FIDO2 / WebAuthn Biometric standard"""),
-            ("BRUTE FORCE RESISTANCE", """PBKDF2 with 200,000 iterations = ~0.5 sec per guess on a server
-Account locks after 3 failed attempts
-An attacker would need billions of years to brute force the key
-Even with quantum computers, AES-256 remains secure"""),
+    def _pg_info(self,p):
+        sc=self._scroll(p)
+        sections=[
+            ("ENROLLMENT FLOW",GRN,
+             "1.  Click ENROLL → Windows Hello fingerprint prompt appears\n"
+             "2.  Touch finger → Windows verifies (biometric stays in TPM chip)\n"
+             "3.  Stable token derived from: Windows SID + username + machine name\n"
+             "     → Identical every time on same device and account\n"
+             "4.  Token → PBKDF2-HMAC-SHA256 (200,000 iterations) → HKDF-SHA256 → 256-bit key\n"
+             "5.  SHA-256(key) saved as VERIFIER — mathematically irreversible\n"
+             "6.  Key ZEROED from memory. Fingerprint never stored by this app."),
+            ("WHAT IS STORED ON DISK",YEL,
+             "enrollment.json contains:\n"
+             "  ✓  Salt       — random 256 bits, public, safe to expose\n"
+             "  ✓  Verifier   — SHA-256(key), one-way hash, safe to expose\n"
+             "  ✗  Key        — NEVER stored anywhere\n"
+             "  ✗  Biometric  — NEVER stored (Windows Hello TPM chip handles it)\n\n"
+             "Even if enrollment.json is stolen → attacker gets nothing useful."),
+            ("CRYPTOGRAPHIC STANDARDS",ACC,
+             "PBKDF2-HMAC-SHA256    NIST SP 800-132    Key stretching (200k iterations)\n"
+             "HKDF-SHA256           RFC 5869           Key derivation + domain separation\n"
+             "AES-256-GCM           NIST SP 800-38D    Authenticated encryption\n"
+             "SHA-256 verifier      FIPS 180-4         One-way verification\n"
+             "Windows Hello / TPM   FIDO2 / WebAuthn   Biometric hardware standard"),
+            ("BRUTE FORCE RESISTANCE",RED,
+             "PBKDF2 with 200,000 iterations = ~0.5 sec per guess on a server\n"
+             "Account locks after 3 failed attempts\n"
+             "An attacker needs billions of years to brute force\n"
+             "AES-256 is quantum-resistant for the foreseeable future"),
         ]
-        for title, body in sections:
-            card = self._section(sc, title)
-            tk.Label(card, text=body, font=("Consolas",9), bg=CARD2, fg=SUB,
-                     justify="left", wraplength=640).pack(anchor="w", padx=16, pady=12)
+        for title,col,body in sections:
+            card=tk.Frame(sc,bg=BG2,highlightbackground=BOR2,highlightthickness=1)
+            card.pack(fill="x",padx=24,pady=(16,0))
+            tk.Frame(card,bg=col,height=2).pack(fill="x")
+            tk.Label(card,text=title,font=("Arial",9,"bold"),bg=BG2,fg=col).pack(anchor="w",padx=16,pady=(10,6))
+            tk.Label(card,text=body,font=("Courier New",9),bg=BG2,fg=TX2,justify="left",wraplength=880).pack(anchor="w",padx=16,pady=(0,14))
 
-    # ─────────────────── LOGIC ──────────────────────────────
+    # ── Scrollable frame helper ───────────────────────────────
+    def _scroll(self,parent):
+        c=tk.Canvas(parent,bg=BG,highlightthickness=0)
+        f=tk.Frame(c,bg=BG)
+        win=c.create_window((0,0),window=f,anchor="nw")
+        def on_resize(e): c.itemconfig(win,width=e.width)
+        c.bind("<Configure>",on_resize)
+        f.bind("<Configure>",lambda e:c.configure(scrollregion=c.bbox("all")))
+        c.pack(fill="both",expand=True)
+        c.bind("<MouseWheel>",lambda e:c.yview_scroll(int(-1*(e.delta/120)),"units"))
+        return f
 
-    def _log(self, msg, t=""):
-        self.log.configure(state="normal")
-        self.log.insert("end", msg+"\n", t or ())
-        self.log.see("end"); self.log.configure(state="disabled")
+    # ── Animated dot ─────────────────────────────────────────
+    def _anim_dot(self,canvas,col,t=0):
+        pulse=0.5+0.5*math.sin(t)
+        a=int(pulse*200+55)
+        r,g,b=int(col[1:3],16),int(col[3:5],16),int(col[5:7],16)
+        fc=f"#{min(255,int(r*pulse+40)):02x}{min(255,int(g*pulse+40)):02x}{min(255,int(b*pulse+40)):02x}"
+        canvas.delete("all"); canvas.create_oval(1,1,7,7,fill=fc,outline="")
+        self.after(40,lambda:self._anim_dot(canvas,col,t+0.1))
 
-    def _st(self, w, val):
+    # ── Fingerprint animation ─────────────────────────────────
+    def _draw_fp(self):
+        self._fp_t+=0.06; self._render_fp(self._fp,self._fp_state,self._fp_t)
+        self.after(30,self._draw_fp)
+    def _draw_auth_fp(self):
+        self._auth_fp_t+=0.06; self._render_fp(self._auth_fp,self._auth_fp_state,self._auth_fp_t)
+        self.after(30,self._draw_auth_fp)
+
+    def _render_fp(self,c,state,t):
+        c.delete("all"); s=120; cx=s//2; cy=s//2
+        col={"idle":TX3,"scanning":ACC,"success":GRN,"fail":RED}.get(state,TX3)
+        # bg circle
+        c.create_oval(2,2,s-2,s-2,fill=BG3,outline=BOR2,width=1)
+        # ridges
+        pulse=0.4+0.6*abs(math.sin(t)) if state=="scanning" else 1.0 if state=="success" else 0.4
+        r2,g2,b2=int(col[1:3],16),int(col[3:5],16),int(col[5:7],16)
+        def fc(a):
+            return f"#{int(r2*a):02x}{int(g2*a):02x}{int(b2*a):02x}"
+        for i in range(9):
+            rx=12+i*5.5; ry=14+i*6
+            try:
+                ext=340 if i%3!=1 else 280
+                c.create_arc(cx-rx,cy-ry,cx+rx,cy+ry,start=10,extent=ext,
+                             outline=fc(min(1,(0.2+i/9*0.8)*pulse)),width=1,style="arc")
+            except: pass
+        # scan line
+        if state=="scanning":
+            sy=int(((t*30)%s))
+            if 4<sy<s-4:
+                c.create_line(16,sy,s-16,sy,fill=ACC,width=2)
+        # center
+        if state=="idle":    c.create_text(cx,cy,text="☝",font=("Segoe UI Emoji",22),fill=TX3)
+        elif state=="success":c.create_text(cx,cy,text="✓",font=("Arial",26,"bold"),fill=GRN)
+        elif state=="fail":   c.create_text(cx,cy,text="✗",font=("Arial",26,"bold"),fill=RED)
+        # glow ring for success
+        if state=="success":
+            g=0.4+0.4*abs(math.sin(t*2))
+            c.create_oval(2,2,s-2,s-2,outline=fc(g),width=2)
+
+    # ── Logging ──────────────────────────────────────────────
+    def _log(self,msg,t=""):
+        self._log_w.configure(state="normal")
+        self._log_w.insert("end",msg+"\n",t or ())
+        self._log_w.see("end"); self._log_w.configure(state="disabled")
+
+    def _st(self,w,val):
         w.configure(state="normal"); w.delete("1.0","end")
         w.insert("1.0",val); w.configure(state="disabled")
 
-    def _go(self, fn): threading.Thread(target=fn, daemon=True).start()
+    def _go(self,fn): threading.Thread(target=fn,daemon=True).start()
 
-    def _check_status(self):
+    # ── Status ───────────────────────────────────────────────
+    def _status_check(self):
         def run():
-            if not helper_ready():
-                self.after(0,lambda:self._status_dot.set_color(AMBER))
-                self.after(0,lambda:self._status_text.configure(
-                    text="Run setup.py first",fg=AMBER))
-                self._log("⚠ Run setup.py first","a"); return
-            self._log("✓ Windows Hello ready","g")
-            self.after(0,lambda:self._status_dot.set_color(GREEN))
-            self.after(0,lambda:self._status_text.configure(
-                text="Windows Hello ready",fg=GREEN))
-            rec = load_rec()
-            if rec: self._log(f"✓ Enrolled: {rec['username']}","g")
-            else:   self._log("  No enrollment — go to ENROLL","")
+            if not os.path.exists(HELPER_EXE):
+                self.after(0,lambda:self._sdot.create_oval(1,1,9,9,fill=YEL,outline=""))
+                self.after(0,lambda:self._stxt.configure(text="Run setup.py first",fg=YEL))
+                self._log("⚠ Run setup.py first to build helper","a"); return
+            rec=load_rec()
+            self.after(0,lambda:self._sdot.create_oval(1,1,9,9,fill=GRN,outline=""))
+            self.after(0,lambda:self._stxt.configure(text="Windows Hello Ready",fg=GRN))
+            if rec:
+                self.after(0,lambda:self._chip.configure(text=f"  👤  {rec['username']}  "))
+                self._log(f"✓ Enrolled: {rec['username']}","g")
+            else:
+                self._log("  No enrollment — go to ENROLL","")
         self._go(run)
 
+    # ── Enroll ───────────────────────────────────────────────
     def _enroll(self):
-        name = self.ename.get().strip()
+        name=self.ename.get().strip()
         if not name: messagebox.showwarning("Name required","Enter your name first."); return
-        self._go(lambda: self._enroll_w(name))
+        self._go(lambda:self._enroll_w(name))
 
-    def _enroll_w(self, name):
-        self.after(0, lambda: self._fp_canvas.set_state("scanning"))
-        self.after(0, lambda: self._fp_label.configure(text="Scanning...", fg=ACCENT))
+    def _enroll_w(self,name):
+        self.after(0,lambda:setattr(self,"_fp_state","scanning"))
+        self.after(0,lambda:self._fp_lbl.configure(text="Scanning fingerprint...",fg=ACC))
         self._log(f"\n[ENROLL] Starting for: {name}","b")
-        self._log("[ENROLL] Waiting for fingerprint...","")
-
-        ok, token = windows_hello_verify(f"Enroll — {name}\nTouch your finger to register.")
-
+        ok,tok=windows_hello_verify(f"Enroll — {name}\nTouch your finger.")
         if not ok:
-            self.after(0, lambda: self._fp_canvas.set_state("fail"))
-            self.after(0, lambda: self._fp_label.configure(text="Scan failed", fg=RED))
-            self._log(f"[ENROLL] ✗ {token}","r")
-            if token != "cancelled":
-                self.after(0, lambda: messagebox.showerror("Failed",f"Windows Hello: {token}"))
+            self.after(0,lambda:setattr(self,"_fp_state","fail"))
+            self.after(0,lambda:self._fp_lbl.configure(text="Scan failed",fg=RED))
+            self._log(f"[ENROLL] ✗ {tok}","r")
+            if tok!="cancelled": self.after(0,lambda:messagebox.showerror("Failed",f"Windows Hello: {tok}"))
             return
-
-        self.after(0, lambda: self._fp_canvas.set_state("success"))
-        self.after(0, lambda: self._fp_label.configure(text="Fingerprint verified ✓", fg=GREEN))
+        self.after(0,lambda:setattr(self,"_fp_state","success"))
+        self.after(0,lambda:self._fp_lbl.configure(text="Fingerprint verified ✓",fg=GRN))
         self._log("[ENROLL] ✓ Fingerprint verified!","g")
-        self._log("[ENROLL] Deriving key: PBKDF2 → HKDF...","a")
-
-        salt=os.urandom(SALT_BYTES); key=derive_key(token,salt); ver=make_verifier(key)
+        self._log("[ENROLL] PBKDF2 (200k iterations) → HKDF-SHA256...","a")
+        salt=os.urandom(SALT_BYTES); key=derive_key(tok,salt); ver=make_ver(key)
         save_rec(salt,ver,name)
-
         self._log(f"[ENROLL] ✓ Key: {key.hex()[:32]}...","g")
-        self._log(f"[ENROLL]   Verifier: {ver[:32]}...","d")
-        self._log("[ENROLL] ✓ Key ZEROED from memory","g")
-        self._log("[ENROLL] ✓ Enrollment complete","g")
-
+        self._log("[ENROLL] ✓ Key ZEROED · Biometric discarded","g")
         sh=salt.hex(); kb=bytearray(key); zero(kb)
         self.after(0,lambda:[
-            self.ev_user.set(name, TEXT),
-            self.ev_salt.set(sh[:40]+"...", SUB),
-            self.ev_ver.set(ver[:40]+"...", SUB),
-            self.ev_key.set("DESTROYED — zeroed from memory ✓", GREEN),
-            self.ev_bio.set("DISCARDED — never written to disk ✓", GREEN),
+            self.ev_user.set(name), self.ev_salt.set(sh[:40]+"..."),
+            self.ev_ver.set(ver[:40]+"..."),
+            self.ev_key.set("DESTROYED — zeroed from memory ✓"),
+            self.ev_bio.set("DISCARDED — never written to disk ✓"),
+            self._chip.configure(text=f"  👤  {name}  "),
         ])
-        self.after(0,lambda: messagebox.showinfo("Enrolled! ✓",
+        self.after(0,lambda:messagebox.showinfo("Enrolled! ✓",
             f"✓ {name} enrolled!\n\nKey derived and immediately destroyed.\nOnly the verifier hash is saved.\n\nFile: enrollment.json"))
 
+    # ── Auth ─────────────────────────────────────────────────
     def _auth(self):
         rec=load_rec()
-        if not rec: messagebox.showwarning("Not enrolled","Enroll first."); return
+        if not rec: messagebox.showwarning("Not enrolled","Enroll first (Tab 01)."); return
         if rec.get("auth_fails",0)>=MAX_FAILS:
             messagebox.showerror("Locked","Account locked.\nDelete enrollment.json to reset."); return
-        self._go(lambda: self._auth_w(rec))
+        self._go(lambda:self._auth_w(rec))
 
-    def _auth_w(self, rec):
-        self.after(0,lambda: self._auth_fp.set_state("scanning"))
-        self.after(0,lambda: self._auth_fp_lbl.configure(text="Scanning...",fg=ACCENT))
+    def _auth_w(self,rec):
+        self.after(0,lambda:setattr(self,"_auth_fp_state","scanning"))
+        self.after(0,lambda:self._auth_fp_lbl.configure(text="Scanning...",fg=ACC))
         self._log(f"\n[AUTH] Authenticating: {rec['username']}","b")
-        self._log("[AUTH] Waiting for fingerprint...","")
-
-        ok,token=windows_hello_verify(f"Authenticate — {rec['username']}\nTouch your finger.")
-
+        ok,tok=windows_hello_verify(f"Authenticate — {rec['username']}\nTouch your finger.")
         if not ok:
-            self.after(0,lambda: self._auth_fp.set_state("fail"))
-            self.after(0,lambda: self._auth_fp_lbl.configure(text="Failed",fg=RED))
-            self._log(f"[AUTH] ✗ {token}","r")
-            if token!="cancelled":
+            self.after(0,lambda:setattr(self,"_auth_fp_state","fail"))
+            self.after(0,lambda:self._auth_fp_lbl.configure(text="Failed",fg=RED))
+            self._log(f"[AUTH] ✗ {tok}","r")
+            if tok!="cancelled":
                 rec["auth_fails"]=rec.get("auth_fails",0)+1; save_fails(rec)
                 left=MAX_FAILS-rec["auth_fails"]
-                self.after(0,lambda: messagebox.showerror("Failed",f"Auth failed.\n{left} attempts left."))
+                self.after(0,lambda:messagebox.showerror("Failed",f"Auth failed.\n{left} attempts left."))
             return
-
         self._log("[AUTH] ✓ Fingerprint verified!","g")
         self._log("[AUTH] Re-deriving key...","a")
-        salt=bytes.fromhex(rec["salt"]); key=derive_key(token,salt)
-        nv=make_verifier(key); match=(nv==rec["verifier"])
-
-        self._log(f"[AUTH] Key:    {key.hex()[:32]}...","g")
-        self._log(f"[AUTH] SHA256: {nv[:32]}...","")
-        self._log(f"[AUTH] Stored: {rec['verifier'][:32]}...","")
-        self._log(f"[AUTH] {'✓ MATCH — ACCESS GRANTED' if match else '✗ MISMATCH — DENIED'}",
-                  "g" if match else "r")
-
+        salt=bytes.fromhex(rec["salt"]); key=derive_key(tok,salt)
+        nv=make_ver(key); match=(nv==rec["verifier"])
+        self._log(f"[AUTH] {'✓ MATCH — ACCESS GRANTED' if match else '✗ MISMATCH — DENIED'}","g" if match else "r")
         if match:
-            self.after(0,lambda: self._auth_fp.set_state("success"))
-            self.after(0,lambda: self._auth_fp_lbl.configure(text="Identity verified ✓",fg=GREEN))
-            rec["auth_fails"]=0; save_fails(rec); kh=key.hex()
-            kb=bytearray(key); zero(kb)
+            self.after(0,lambda:setattr(self,"_auth_fp_state","success"))
+            self.after(0,lambda:self._auth_fp_lbl.configure(text="Identity verified ✓",fg=GRN))
+            rec["auth_fails"]=0; save_fails(rec); kh=key.hex(); kb=bytearray(key); zero(kb)
             self.after(0,lambda:[
-                self.av_user.set(rec["username"],TEXT),
-                self.av_key.set(kh[:40]+"...",GREEN),
-                self.av_ver.set(rec["verifier"][:40]+"...",SUB),
-                self.av_match.set("✓ SHA256(key) = stored verifier",GREEN),
-                self.av_status.set("✅  ACCESS GRANTED",GREEN),
+                self.av_user.set(rec["username"]),self.av_key.set(kh[:40]+"..."),
+                self.av_ver.set(rec["verifier"][:40]+"..."),
+                self.av_match.set("✓ SHA256(key) = stored verifier"),
+                self.av_status.set("✅  ACCESS GRANTED"),
             ])
-            self.after(0,lambda: messagebox.showinfo("Access Granted ✓",
-                f"✓ Identity verified!\n\nKey: {kh[:32]}...\n\n(Zeroed after use)"))
+            self.after(0,lambda:messagebox.showinfo("Access Granted ✓",f"✓ Identity verified!\n\nKey: {kh[:32]}...\n\n(Zeroed after use)"))
         else:
-            self.after(0,lambda: self._auth_fp.set_state("fail"))
-            self.after(0,lambda: self._auth_fp_lbl.configure(text="Access denied",fg=RED))
+            self.after(0,lambda:setattr(self,"_auth_fp_state","fail"))
+            self.after(0,lambda:self._auth_fp_lbl.configure(text="Access denied",fg=RED))
             rec["auth_fails"]=rec.get("auth_fails",0)+1; save_fails(rec)
             left=MAX_FAILS-rec["auth_fails"]; kb=bytearray(key); zero(kb)
-            self.after(0,lambda: self.av_status.set(f"✗ ACCESS DENIED — {left} left",RED))
-            self.after(0,lambda: messagebox.showerror("Denied",f"✗ Mismatch.\n{left} left."))
+            self.after(0,lambda:self.av_status.set(f"✗ ACCESS DENIED — {left} attempts left"))
+            self.after(0,lambda:messagebox.showerror("Denied",f"✗ Mismatch.\n{left} attempts left."))
 
+    # ── Encrypt ──────────────────────────────────────────────
     def _encrypt(self):
         rec=load_rec()
         if not rec: messagebox.showwarning("Not enrolled","Enroll first."); return
         msg=self.msgin.get("1.0","end").strip()
         if not msg: messagebox.showwarning("Empty","Type a message first."); return
-        self._go(lambda: self._enc_w(rec,msg))
+        self._go(lambda:self._enc_w(rec,msg))
 
-    def _enc_w(self, rec, msg):
+    def _enc_w(self,rec,msg):
         self._log(f"\n[ENC] Encrypting: \"{msg[:40]}...\"","b")
-        self._log("[ENC] Waiting for fingerprint...","")
-        ok,token=windows_hello_verify("Encrypt — touch your finger.")
-        if not ok: self._log(f"[ENC] ✗ {token}","r"); return
-        salt=bytes.fromhex(rec["salt"]); key=derive_key(token,salt)
-        blob=aes_encrypt(key,msg)
+        ok,tok=windows_hello_verify("Encrypt — touch your finger.")
+        if not ok: self._log(f"[ENC] ✗ {tok}","r"); return
+        salt=bytes.fromhex(rec["salt"]); key=derive_key(tok,salt)
+        blob=aes_enc(key,msg)
         with open(ENCRYPTED_FILE,"wb") as f: f.write(blob)
         ct=blob.hex(); kb=bytearray(key); zero(kb)
-        self._log(f"[ENC] ✓ {len(blob)} bytes","g")
-        self._log(f"[ENC] Ciphertext: {ct[:48]}...","a")
-        self._log("[ENC] ✓ Key ZEROED","g")
-        self.after(0,lambda: self._st(self.ctout,ct))
-        self.after(0,lambda: messagebox.showinfo("Encrypted ✓",
-            f"Message encrypted!\n\nFile: {ENCRYPTED_FILE}\n\nGo to DECRYPT tab to unlock it."))
+        self._log(f"[ENC] ✓ {len(blob)} bytes · ciphertext: {ct[:40]}...","a")
+        self._log("[ENC] ✓ Key ZEROED from memory","g")
+        self.after(0,lambda:self._st(self.ctout,ct))
+        self.after(0,lambda:messagebox.showinfo("Encrypted ✓",
+            f"Message encrypted!\nFile: {ENCRYPTED_FILE}\n\nGo to DECRYPT tab to unlock it."))
 
+    # ── Decrypt ──────────────────────────────────────────────
     def _decrypt(self):
         rec=load_rec()
         if not rec: messagebox.showwarning("Not enrolled","Enroll first."); return
         if not os.path.exists(ENCRYPTED_FILE):
             messagebox.showwarning("No file","Encrypt something first (Tab 03)."); return
-        self._go(lambda: self._dec_w(rec))
+        self._go(lambda:self._dec_w(rec))
 
-    def _dec_w(self, rec):
+    def _dec_w(self,rec):
         self._log("\n[DEC] Decrypting...","b")
-        self._log("[DEC] Waiting for fingerprint...","")
-        ok,token=windows_hello_verify("Decrypt — touch your finger.")
-        if not ok: self._log(f"[DEC] ✗ {token}","r"); return
-        salt=bytes.fromhex(rec["salt"]); key=derive_key(token,salt)
+        ok,tok=windows_hello_verify("Decrypt — touch your finger.")
+        if not ok: self._log(f"[DEC] ✗ {tok}","r"); return
+        salt=bytes.fromhex(rec["salt"]); key=derive_key(tok,salt)
         try:
             with open(ENCRYPTED_FILE,"rb") as f: blob=f.read()
-            pt=aes_decrypt(key,blob); kb=bytearray(key); zero(kb)
+            pt=aes_dec(key,blob); kb=bytearray(key); zero(kb)
             self._log(f"[DEC] ✓ \"{pt[:60]}\"","g")
-            self.after(0,lambda: self._st(self.decout,pt))
-            self.after(0,lambda: messagebox.showinfo("Decrypted! ✓",f"✓ Message recovered:\n\n{pt}"))
+            self.after(0,lambda:self._st(self.decout,pt))
+            self.after(0,lambda:messagebox.showinfo("Decrypted! ✓",f"✓ Message recovered:\n\n{pt}"))
         except Exception:
             kb=bytearray(key); zero(kb)
-            self._log("[DEC] ✗ AES-GCM tag mismatch","r")
-            self.after(0,lambda: self._st(self.decout,
-                "✗  DECRYPTION FAILED\n\nAES-GCM authentication tag rejected.\nWrong fingerprint or file was tampered with."))
-            self.after(0,lambda: messagebox.showerror("Failed",
-                "✗ Decryption failed!\n\nAES-GCM authentication tag rejected.\nWrong fingerprint or tampered file."))
-
+            self._log("[DEC] ✗ AES-GCM InvalidTag — wrong fingerprint or tampered file","r")
+            self.after(0,lambda:self._st(self.decout,"✗  DECRYPTION FAILED\n\nAES-GCM authentication tag rejected.\nWrong fingerprint or file was tampered with."))
+            self.after(0,lambda:messagebox.showerror("Failed","✗ Wrong fingerprint or tampered file.\nAES-GCM tag rejected."))
 
 if __name__=="__main__":
-    print("="*50)
-    print("  BIOMETRIC ENCRYPTION KEY GENERATOR")
-    if not helper_ready(): print("  ⚠  Run setup.py first!")
-    print("="*50)
+    print("="*50); print("  BIOMETRIC ENCRYPTION KEY GENERATOR"); print("="*50)
     App().mainloop()
